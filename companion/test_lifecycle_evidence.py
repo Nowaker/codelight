@@ -40,6 +40,14 @@ class LifecycleEvidenceStoreTests(unittest.TestCase):
     def live(self, identity=None):
         return {"codex": frozenset({identity or self.codex})}
 
+    def test_store_commits_without_fsync(self):
+        connection = self.store._connect()
+        try:
+            synchronous = connection.execute("PRAGMA synchronous").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(synchronous, 0)
+
     def test_replays_active_only_for_the_same_process_generation(self):
         self.store.record(
             agent_id="codex",

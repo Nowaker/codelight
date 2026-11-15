@@ -164,21 +164,15 @@ class TaintDirectory:
         published = False
         try:
             try:
+                # No fsync of the marker or its directory either, for the same
+                # reason; the rename alone keeps it whole if a process dies.
                 written = 0
                 while written < len(encoded):
                     written += os.write(descriptor, encoded[written:])
-                os.fsync(descriptor)
             finally:
                 os.close(descriptor)
             os.replace(temporary_path, marker_path)
             published = True
-            try:
-                self._fsync_directory(directory)
-            except FileNotFoundError:
-                # Only a scope clear covering this marker could have emptied
-                # and removed its directory, so the marker is already consumed.
-                if not scoped:
-                    raise
         finally:
             if not published:
                 self.unlink(temporary_path)

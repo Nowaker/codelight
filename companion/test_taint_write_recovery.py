@@ -150,9 +150,9 @@ class TaintWriteRecoveryTests(unittest.TestCase):
 
             with mock.patch.object(
                 os,
-                "fsync",
+                "replace",
                 side_effect=OSError("recovery sidecar unavailable"),
-            ):
+            ) as replace:
                 fixture.store.record_snapshot(
                     agent_id="codex",
                     identity=fixture.identity,
@@ -164,6 +164,7 @@ class TaintWriteRecoveryTests(unittest.TestCase):
                 )
             recovered_replay = fixture.replay_inventory(500)
 
+            self.assertTrue(replace.called)
             self.assertTrue(recovered_replay.providers[0].complete)
             self.assertFalse(os.path.exists(pending_path))
 

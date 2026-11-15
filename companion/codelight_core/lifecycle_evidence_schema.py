@@ -122,6 +122,10 @@ def connect_evidence(path: str) -> sqlite3.Connection:
     try:
         os.chmod(path, 0o600)
         connection.execute("PRAGMA busy_timeout = 1000")
+        # No fsync: a store is authority only for its own boot, so the OS crash
+        # that could lose or corrupt an unsynced commit also retires the store.
+        # Each hook is its own process, and syncing cost four fsyncs a record.
+        connection.execute("PRAGMA synchronous = OFF")
         _initialize_schema(connection)
     except (OSError, sqlite3.Error):
         connection.close()
