@@ -76,11 +76,8 @@ Keys:
 
 - `settings_path` (string): path to Claude settings JSON.
   - Default: `~/.claude/settings.json`
-- `credentials_path` (string): path to Claude OAuth credentials file used for usage polling.
-  - Default: `~/.claude/.credentials.json`
-  - macOS: the CLI keeps credentials in the login keychain rather than on
-    disk, so when the file is missing codelight reads the `Claude Code-credentials`
-    generic-password item instead. No config needed.
+- `credentials_path` (string): path to an existing Claude OAuth credentials file for API-based usage polling. Defaults to `~/.claude/.credentials.json` outside macOS. On macOS there is no default credential source, and Codelight never falls back to Keychain.
+- `usage_metadata_path` (string): path to a regular local JSON file (at most 16 KiB) containing usage metadata for the Claude account you want to display. When set, this takes precedence over `credentials_path`, even if the metadata file is missing or invalid. This mode does not read credentials, invoke a helper, or call the API.
 - `manage_hooks` (boolean): install Codelight hook commands in Claude settings.
   - Default: `true`
   - Set to `false` when an existing hook command delegates lifecycle events to
@@ -89,7 +86,12 @@ Keys:
 Behavior and quirks:
 
 - Hooks are merged into the configured Claude settings file.
-- Usage is fetched from the Claude OAuth usage API.
+- On macOS with neither usage setting configured, Claude usage polling is disabled; Claude activity and hooks still work.
+- A metadata publisher is not included. Have the usage owner publish both windows atomically, without tokens or account credentials. Each window requires a numeric `utilization` from 0 to 100; `resets_at` is an optional ISO 8601 timestamp. For example:
+
+  ```json
+  {"five_hour": {"utilization": 25, "resets_at": "2026-11-29T23:00:00Z"}, "seven_day": {"utilization": 50}}
+  ```
 - Permission prompts use Claude's `PermissionRequest` decision envelope.
 - Question forwarding uses a `PreToolUse` hook matching `AskUserQuestion`.
 

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
-import subprocess
+import stat
 import sys
 import urllib.error
 import urllib.request
-from typing import Callable
+from functools import partial
+from typing import Callable, Final
 
 from codelight_core import hooks as hooks_core
 from codelight_core.agents import base
@@ -14,6 +16,7 @@ from codelight_core.timefmt import epoch, format_iso_countdown
 
 
 USAGE_API = "https://claude.ai/api/oauth/usage"
+USAGE_METADATA_LIMIT: Final = 16 * 1024
 
 LOGO_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50">'
@@ -73,14 +76,18 @@ def build_integration(
     log: Callable[[str], None] | None = None,
 ) -> base.AgentIntegration:
     """Config keys (~/.config/codelight/config.json, agents.claude):
-    settings_path, credentials_path."""
+    settings_path, credentials_path, usage_metadata_path."""
     settings_path = (
         os.path.expanduser(str(config.get("settings_path") or ""))
         or default_settings_path())
-    credentials_path = (
-        os.path.expanduser(str(config.get("credentials_path") or ""))
-        or default_credentials_path())
+    metadata_path = os.path.expanduser(str(config.get("usage_metadata_path") or ""))
+    credentials_path = os.path.expanduser(str(config.get("credentials_path") or ""))
+    if not credentials_path and sys.platform != "darwin":
+        credentials_path = os.path.expanduser("~/.claude/.credentials.json")
     agent = ClaudeAgent(credentials_path, usage_api=usage_api, log=log)
+    usage_fetcher: base.UsageFetcher | None = agent.get_usage if credentials_path else None
+    if metadata_path:
+        usage_fetcher = partial(read_usage_metadata, metadata_path)
     manage_hooks = config.get("manage_hooks", True) is not False
 
     def _install_hooks(*, script_path, hook_wait_ceiling, remote_permissions,
@@ -99,7 +106,7 @@ def build_integration(
         spec=SPEC,
         agent=agent,
         hook_modes=HOOK_MODES,
-        usage_fetcher=agent.get_usage,
+        usage_fetcher=usage_fetcher,
         install_hooks=_install_hooks if manage_hooks else None,
         removable_hook_paths=(settings_path,) if manage_hooks else (),
         transcript_extractor=transcript_extractor,
@@ -108,58 +115,6 @@ def build_integration(
 
 def default_settings_path() -> str:
     return os.path.expanduser("~/.claude/settings.json")
-
-
-def default_credentials_path() -> str:
-    return os.path.expanduser("~/.claude/.credentials.json")
-
-
-# On macOS the CLI stores its OAuth credentials in the login keychain instead
-# of ~/.claude/.credentials.json.
-KEYCHAIN_SERVICE = "Claude Code-credentials"
-
-
-def read_keychain_credentials(
-    service: str = KEYCHAIN_SERVICE,
-    *,
-    run=subprocess.run,
-    platform: str = sys.platform,
-) -> dict | None:
-    """Read Claude's OAuth credentials from the macOS login keychain.
-
-    Reading the item may prompt for keychain access the first time; once the
-    user allows it, ``security`` returns the same JSON blob the Linux CLI
-    writes to disk.
-    """
-    if platform != "darwin":
-        return None
-    try:
-        out = run(
-            ["security", "find-generic-password", "-s", service, "-w"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except Exception:
-        return None
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    try:
-        return json.loads(out.stdout)
-    except Exception:
-        return None
-
-
-def read_credentials(credentials_path: str,
-                     *, read_keychain=read_keychain_credentials) -> dict | None:
-    """Load Claude OAuth credentials from disk, falling back to the keychain."""
-    try:
-        with open(credentials_path) as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return read_keychain()
-    except Exception:
-        return None
 
 
 class ClaudeAgent:
@@ -182,6 +137,52 @@ class ClaudeAgent:
         )
 
 
+def _metadata_window(window: dict[str, float | str | None] | None) -> tuple[float, str] | None:
+    match window:
+        case {"utilization": int(percent) | float(percent), **fields}:
+            if isinstance(percent, bool) or not 0 <= percent <= 100:
+                return None
+            reset = fields.get("resets_at")
+            return percent / 100, reset if isinstance(reset, str) else ""
+    return None
+
+
+def read_usage_metadata(path: str) -> dict[str, float | str] | None:
+    try:
+        with open(path, "rb", opener=_open_nonblocking) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            raw = stream.read(USAGE_METADATA_LIMIT + 1)
+        if len(raw) > USAGE_METADATA_LIMIT:
+            return None
+        match json.loads(raw.decode("utf-8")):
+            case {"five_hour": session, "seven_day": weekly}:
+                session_window = _metadata_window(session)
+                weekly_window = _metadata_window(weekly)
+                if session_window is not None and weekly_window is not None:
+                    return _format_usage(session_window, weekly_window)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return None
+
+
+def _open_nonblocking(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)
+
+
+def _format_usage(session: tuple[float, str], weekly: tuple[float, str]) -> dict[str, float | str]:
+    session_pct, session_reset = session
+    weekly_pct, weekly_reset = weekly
+    return {
+        "session_pct": session_pct,
+        "weekly_pct": weekly_pct,
+        "session_reset": format_iso_countdown(session_reset),
+        "weekly_reset": format_iso_countdown(weekly_reset),
+        "session_reset_at": epoch(session_reset),
+        "weekly_reset_at": epoch(weekly_reset),
+    }
+
+
 def get_usage(
     credentials_path: str,
     *,
@@ -193,17 +194,18 @@ def get_usage(
     Returns session/weekly usage percentages and reset metadata, or None when
     credentials/API access are unavailable.
     """
-    creds = read_credentials(credentials_path)
-    if creds is None:
-        print(f"[usage] no Claude credentials in {credentials_path}"
-              + (" or the login keychain" if sys.platform == "darwin" else ""),
-              file=sys.stderr, flush=True)
-        return None
     try:
-        token = creds["claudeAiOauth"]["accessToken"]
-    except Exception as e:
-        print(f"[usage] could not read credentials: {e}", file=sys.stderr, flush=True)
+        with open(credentials_path, encoding="utf-8") as stream:
+            creds = json.load(stream)
+    except (OSError, ValueError, RecursionError):
+        print("[usage] Claude usage credentials unavailable", file=sys.stderr, flush=True)
         return None
+    match creds:
+        case {"claudeAiOauth": {"accessToken": str(token)}} if token:
+            pass
+        case _:
+            print("[usage] Claude usage credentials unavailable", file=sys.stderr, flush=True)
+            return None
 
     req = urllib.request.Request(
         usage_api,
@@ -217,10 +219,10 @@ def get_usage(
         with urllib.request.urlopen(req, timeout=10) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        print(f"[usage] HTTP {e.code}: {e.reason}", file=sys.stderr, flush=True)
+        print(f"[usage] Claude usage HTTP {e.code}", file=sys.stderr, flush=True)
         return None
-    except Exception as e:
-        print(f"[usage] request error: {e}", file=sys.stderr, flush=True)
+    except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        print("[usage] Claude usage request failed", file=sys.stderr, flush=True)
         return None
 
     session = data.get("five_hour") or {}
@@ -230,14 +232,8 @@ def get_usage(
     weekly_pct = float(weekly.get("utilization") or 0.0) / 100.0
     if log:
         log(f"[usage] API: session={session_pct:.0%} weekly={weekly_pct:.0%}")
-    return {
-        "session_pct": session_pct,
-        "weekly_pct": weekly_pct,
-        "session_reset": format_iso_countdown(session.get("resets_at", "")),
-        "weekly_reset": format_iso_countdown(weekly.get("resets_at", "")),
-        "session_reset_at": epoch(session.get("resets_at", "")),
-        "weekly_reset_at": epoch(weekly.get("resets_at", "")),
-    }
+    return _format_usage((session_pct, session.get("resets_at", "")),
+                         (weekly_pct, weekly.get("resets_at", "")))
 
 
 def install_hooks(

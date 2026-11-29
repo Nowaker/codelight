@@ -22,7 +22,11 @@
             },
             "credentials_path": {
               "type": "string",
-              "description": "Override Claude credentials path used for usage polling."
+              "description": "Use an explicit Claude OAuth credentials file for usage polling. No default file or Keychain lookup on macOS."
+            },
+            "usage_metadata_path": {
+              "type": "string",
+              "description": "Read five-hour and seven-day Claude usage from a local JSON file instead of OAuth credentials, without a network request or Keychain access."
             },
             "manage_hooks": {
               "type": "boolean",
