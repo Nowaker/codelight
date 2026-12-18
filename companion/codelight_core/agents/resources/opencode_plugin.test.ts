@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import type {
-  CodelightReport,
-  CodelightSnapshot,
+import {
+  type CodelightReport,
+  type CodelightSnapshot,
+  processTransport,
 } from "./codelight_hook.ts";
 import { createOpenCodePlugin } from "./opencode_plugin.ts";
 
@@ -548,4 +552,59 @@ describe("OpenCode status sync intervals", () => {
       }
     }
   });
+});
+
+test("a status event returns while its reporter is still running", async () => {
+  const home = mkdtempSync(join(tmpdir(), "codelight-slow-"));
+  const previous = process.env["CODELIGHT_CONFIG_HOME"];
+  process.env["CODELIGHT_CONFIG_HOME"] = home;
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  try {
+    // Event reporters hang until the transport kills them; snapshots succeed.
+    const transport = processTransport([
+      "/bin/sh", "-c", '[ "$4" = snapshot ] || sleep 30', "reporter",
+    ]);
+    const hooks = await createOpenCodePlugin([], transport)({ directory: "/workspace" });
+
+    const started = performance.now();
+    await hooks.event({
+      event: {
+        type: "session.status",
+        properties: { sessionID: "session-1", status: { type: "busy" } },
+      },
+    });
+    expect(performance.now() - started).toBeLessThan(100);
+
+    let last = performance.now();
+    let longestGap = 0;
+    ticker = setInterval(() => {
+      const now = performance.now();
+      longestGap = Math.max(longestGap, now - last);
+      last = now;
+    }, 10);
+    // The snapshot queues behind the hanging event reporter, so its
+    // acknowledgement arrives only after that reporter was killed.
+    const delivered = new Promise<boolean>((resolve) => {
+      transport.snapshot({
+        agentId: "opencode", complete: true, sessions: [],
+        eventName: "session.status.snapshot", cwd: "/workspace",
+      }, resolve);
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      delivered,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("no acknowledgement")), 10_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+
+    expect(outcome).toBe(true);
+    expect(performance.now() - started).toBeGreaterThan(1900);
+    expect(longestGap).toBeLessThan(500);
+  } finally {
+    clearInterval(ticker);
+    if (previous === undefined) delete process.env["CODELIGHT_CONFIG_HOME"];
+    else process.env["CODELIGHT_CONFIG_HOME"] = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
 });

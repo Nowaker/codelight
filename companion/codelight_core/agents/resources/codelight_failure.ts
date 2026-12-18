@@ -42,9 +42,12 @@ function durableFile(path: string, content: string): void {
   }
 }
 
-export function invalidateFailedReport(agentId: string): void {
+export function invalidateFailedReport(
+  agentId: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
   const boot = currentBoot();
-  const configured = process.env["CODELIGHT_CONFIG_HOME"] ?? join(homedir(), ".config", "codelight");
+  const configured = env["CODELIGHT_CONFIG_HOME"] ?? join(homedir(), ".config", "codelight");
   const home = configured === "~" ? homedir()
     : configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
   const root = join(home, "monitor_state", "evidence.sqlite3.boots", boot);

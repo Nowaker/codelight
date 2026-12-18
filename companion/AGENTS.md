@@ -388,10 +388,14 @@ Behavior and quirks:
   Parallel non-question tools and compaction stay active; other providers and
   independent sessions are unchanged. Raw waiting status remains available to
   prompt handling; this is not a global waiting-is-idle rule.
-- The shared TypeScript hook transport waits synchronously for each reporter,
-  with a two-second timeout and SIGKILL on timeout. This deliberately pauses the
-  host briefly: OpenCode's explicit process exit can otherwise orphan a queued
-  Python reporter before its OS ancestry lookup. Identity still comes from the
+- The shared TypeScript hook transport never makes the host's event loop wait
+  for a reporter. One worker thread per host runs reporters in order, each with a
+  two-second timeout and SIGKILL on timeout. A queued report is replaced by a
+  newer one for the same session (or, for snapshots, the same agent); a replaced
+  snapshot is acknowledged as undelivered. On process exit the host hands every
+  queued report to the worker and blocks until all have finished, because
+  OpenCode's explicit exit after short commands would otherwise orphan a
+  reporter before its OS ancestry lookup. Identity still comes from the
   operating system, never a caller-supplied PID. External host termination can
   still cause genuine uncertainty; the transport does not suppress that evidence.
   A failed, signaled, or timed-out reporter publishes an fsynced agent-wide taint

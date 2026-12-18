@@ -29,11 +29,13 @@ class TransportLifetimeTests(unittest.TestCase):
             entry.write_text(
                 f"import {{ processTransport }} from {json.dumps(str(transport))};\n"
                 f"const good = processTransport({json.dumps([sys.executable, codelight.__file__])});\n"
-                'good.snapshot({agentId:"opencode",complete:true,sessions:[],eventName:"snapshot",cwd:""});\n'
+                'await new Promise((resolve) => good.snapshot({agentId:"opencode",complete:true,sessions:[],eventName:"snapshot",cwd:""}, resolve));\n'
                 'process.stdout.write("idle\\n");\n'
                 'await Bun.stdin.text();\n'
                 f"const bad = processTransport({json.dumps([sys.executable, '-c', 'import time; time.sleep(30)'])});\n"
                 'bad.event({agentId:"opencode",sessionId:"working",state:"working",eventName:"busy",cwd:""});\n'
+                # Reporters run in order, so this acknowledgement follows the event's.
+                'await new Promise((resolve) => bad.snapshot({agentId:"opencode",complete:false,sessions:[],eventName:"barrier",cwd:""}, resolve));\n'
                 'process.stdout.write("failed\\n");\n'
                 'setInterval(() => {}, 1000);\n'
             )
