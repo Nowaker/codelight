@@ -538,6 +538,7 @@ def build_integration(config: dict, *,
             source_path=_plugin_source_path(),
             factory_name="createOpenCodePlugin",
             command=(interpreter, script_path),
+            plugin_id="codelight",
         ).install()
         if log:
             action = "installed plugin" if installed else "preserved unowned file"

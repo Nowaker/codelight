@@ -85,7 +85,7 @@ class OmpIntegrationTests(unittest.TestCase):
             with open(extension_path, encoding="utf-8") as stream:
                 wrapper = stream.read()
 
-        self.assertIn("createOmpExtension", wrapper)
+        self.assertIn("export default createOmpExtension(", wrapper)
         self.assertIn('"/tmp/forked codelight.py"', wrapper)
         self.assertIsNotNone(integration.install_hooks)
         self.assertIn(extension_path, integration.removable_adapter_files)
@@ -116,6 +116,8 @@ class OpenCodePluginIntegrationTests(unittest.TestCase):
                 wrapper = stream.read()
 
         self.assertIn("createOpenCodePlugin", wrapper)
+        # Without an id OpenCode cannot identify a plugin it loads from a file.
+        self.assertIn('export default { id: "codelight", server: createOpenCodePlugin(', wrapper)
         self.assertIn(plugin_path, integration.removable_adapter_files)
 
 

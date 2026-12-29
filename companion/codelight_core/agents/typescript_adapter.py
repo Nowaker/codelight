@@ -16,6 +16,8 @@ class TypeScriptAdapter:
     source_path: str
     factory_name: str
     command: tuple[str, ...]
+    # For a host that expects its plugin as {id, server}, not as a bare function.
+    plugin_id: str | None = None
 
     @staticmethod
     def owns(path: str) -> bool:
@@ -40,10 +42,13 @@ class TypeScriptAdapter:
         if os.path.lexists(self.target_path) and not self.owns(self.target_path):
             return False
         module_uri = Path(self.source_path).resolve().as_uri()
+        export = f'{self.factory_name}({json.dumps(self.command)})'
+        if self.plugin_id is not None:
+            export = f'{{ id: {json.dumps(self.plugin_id)}, server: {export} }}'
         source = (
             OWNERSHIP_MARKER
             + f'import {{ {self.factory_name} }} from {json.dumps(module_uri)};\n\n'
-            f'export default {self.factory_name}({json.dumps(self.command)});\n'
+            f'export default {export};\n'
         )
         with tempfile.NamedTemporaryFile(
             mode="w",
