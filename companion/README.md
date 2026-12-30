@@ -26,9 +26,20 @@ pip install websockets zeroconf dbus-fast  # dbus-fast optional: GNOME extension
 ```
 
 **macOS**
+
+Give codelight a Python environment of its own, with a Python from
+[uv](https://docs.astral.sh/uv/). Packages installed into Homebrew's Python are
+gone when Homebrew moves `python3` to its next version, and the daemon then runs
+on without `websockets`, so no client can connect.
+
 ```bash
-pip3 install -r companion/requirements.txt  # dbus-fast is skipped here by marker
+uv venv --managed-python --python 3.13 ~/.local/share/codelight/venv
+uv pip install --python ~/.local/share/codelight/venv/bin/python3 -r companion/requirements.txt  # dbus-fast is skipped here by marker
 ```
+
+Use `~/.local/share/codelight/venv/bin/python3` instead of `python3` in the
+commands below. `--install` puts the Python it runs with into the LaunchAgent and
+the agent hooks.
 
 `websockets` and `zeroconf` are required. `dbus-fast` is optional — install it
 to enable the D-Bus service that the GNOME extension and the KDE Plasma
