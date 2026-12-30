@@ -36,6 +36,8 @@ const HEARTBEAT_ENV = "CODELIGHT_OPENCODE_HEARTBEAT_MS";
 const KEEPALIVE_ENV = "CODELIGHT_OPENCODE_SNAPSHOT_KEEPALIVE_MS";
 const DEFAULT_HEARTBEAT_MS = 15_000;
 const DEFAULT_KEEPALIVE_MS = 300_000;
+// A working or waiting session's lease is 45 s. Renewing it only after this long sends every second 15 s heartbeat.
+const LEASE_RENEWAL_MS = 20_000;
 
 type OpenCodeStatusSync = {
   dispose(): void;
@@ -134,19 +136,21 @@ export function createOpenCodeStatusSync(
   const now = options.now ?? (() => performance.now());
   const keepaliveMs = options.keepaliveMs ??
     intervalFromEnv(KEEPALIVE_ENV, DEFAULT_KEEPALIVE_MS);
-  // Each delivery starts a Python reporter, so an unchanged snapshot is skipped
-  // only when the daemon cannot need it again: it was acknowledged, no provider
-  // event has advanced the scope since, and it is complete and all idle. Such
-  // snapshots carry no lease; any working or waiting session expires after 45 s
-  // and must be refreshed every heartbeat. The keepalive bounds how long an
-  // agent-wide taint written by another host can wait for this generation's
-  // newer complete snapshot.
+  // Each delivery starts a Python reporter, so an unchanged complete snapshot is
+  // skipped while the daemon cannot need it again: it was acknowledged and no
+  // provider event has advanced the scope since. An all-idle one carries no
+  // lease, and the keepalive bounds how long an agent-wide taint written by
+  // another host can wait for this generation's newer complete snapshot. A
+  // working or waiting session's lease expires, so it is renewed well before.
   const emit = (snapshot: CodelightSnapshot): void => {
-    const key = leaseFree(snapshot) ? snapshotKey(snapshot) : null;
+    const key = snapshot.complete ? snapshotKey(snapshot) : null;
+    const validMs = leaseFree(snapshot)
+      ? keepaliveMs
+      : Math.min(keepaliveMs, LEASE_RENEWAL_MS);
     const emittedAt = now();
     if (
       key !== null && delivered !== null && delivered.key === key &&
-      emittedAt - delivered.at < keepaliveMs
+      emittedAt - delivered.at < validMs
     ) {
       return;
     }

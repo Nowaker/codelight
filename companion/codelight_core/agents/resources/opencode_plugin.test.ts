@@ -387,19 +387,29 @@ describe("OpenCode redundant snapshot suppression", () => {
     expect(tab.snapshots).toHaveLength(2);
   });
 
-  test("refreshes leased working snapshots on every heartbeat", async () => {
+  test("renews an acknowledged working snapshot well inside its 45-second lease", async () => {
     const tab = await idleTab();
     tab.setData({ "session-a": { type: "busy" } });
+    const sentAt: number[] = [];
+    for (let beat = 0; beat < 6; beat += 1) {
+      const before = tab.snapshots.length;
+      await tab.beat();
+      if (tab.snapshots.length > before) sentAt.push(tab.clock.now);
+    }
+
+    expect(sentAt).toEqual([15_000, 45_000, 75_000]);
+  });
+
+  test("retries a working snapshot on the next heartbeat when its reporter fails", async () => {
+    let ok = true;
+    const tab = await idleTab({ ok: () => ok });
+    tab.setData({ "session-a": { type: "busy" } });
+    ok = false;
     await tab.beat();
     await tab.beat();
     await tab.beat();
 
-    expect(tab.snapshots.map(({ sessions }) => sessions[0]?.state)).toEqual([
-      "idle",
-      "working",
-      "working",
-      "working",
-    ]);
+    expect(tab.snapshots).toHaveLength(4);
   });
 
   test("resends after a working period returns to the same idle set", async () => {
