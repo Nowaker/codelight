@@ -445,13 +445,15 @@ Behavior and quirks:
 - In `plugin` mode each host polls `session.status` every heartbeat
   (`CODELIGHT_OPENCODE_HEARTBEAT_MS` in the OpenCode process environment,
   default 15000; keep it below the 45-second snapshot lease). Every delivered
-  snapshot starts a Python reporter, so an unchanged snapshot is skipped while
-  it is complete and all idle (it carries no lease), the reporter acknowledged
-  it, and no OpenCode event arrived since. It is still resent after
+  snapshot starts a Python reporter, so an unchanged complete snapshot is
+  skipped while the reporter acknowledged it and no OpenCode event arrived
+  since. One with a working or waiting session is renewed on the first heartbeat
+  20 seconds after it, so every 30 by default. One that is all idle carries no
+  lease and is resent after
   `CODELIGHT_OPENCODE_SNAPSHOT_KEEPALIVE_MS` (default 300000), which bounds how
   long another host's agent-wide taint waits for this generation's newer
-  complete snapshot. Working or waiting snapshots, failed status queries, and
-  failed reporters are delivered on every heartbeat.
+  complete snapshot. Failed status queries and failed reporters are delivered
+  on every heartbeat.
 - This enrichment requires a Codelight daemon restart, not OpenCode host
   restarts. It reads already-outstanding questions on the first projection,
   so a host awaiting an answer must not be aborted or restarted to deploy it.
