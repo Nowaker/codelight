@@ -444,9 +444,11 @@ Behavior and quirks:
   `--drop-dead-generations` on the current boot, whether or not a daemon runs.
 - In `plugin` mode each host polls `session.status` every heartbeat
   (`CODELIGHT_OPENCODE_HEARTBEAT_MS` in the OpenCode process environment,
-  default 15000; keep it below the 45-second snapshot lease). Every delivered
-  snapshot starts a Python reporter, so an unchanged complete snapshot is
-  skipped while the reporter acknowledged it and no OpenCode event arrived
+  default 15000; keep it below the 45-second snapshot lease). A tab that is all
+  idle, was acknowledged and had no OpenCode event since asks only once a
+  minute, so a change no event announced shows up to 60 seconds late there.
+  Every delivered snapshot starts a Python reporter, so an unchanged complete
+  snapshot is skipped while the reporter acknowledged it and no OpenCode event arrived
   since. One with a working or waiting session is renewed on the first heartbeat
   20 seconds after it, so every 30 by default. One that is all idle carries no
   lease and is resent after

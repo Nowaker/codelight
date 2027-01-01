@@ -313,6 +313,7 @@ describe("OpenCode redundant snapshot suppression", () => {
     const scheduler = recordingScheduler();
     const clock = { now: 0 };
     let data: unknown = { "session-a": { type: "idle" } };
+    const askedAt: number[] = [];
     const plugin = createOpenCodePlugin(
       [],
       acknowledgingTransport(snapshots, options.ok),
@@ -323,7 +324,10 @@ describe("OpenCode redundant snapshot suppression", () => {
         schedule: scheduler.schedule,
       },
     );
-    const hooks = await plugin(pluginInput(async () => ({ data })));
+    const hooks = await plugin(pluginInput(async () => {
+      askedAt.push(clock.now);
+      return { data };
+    }));
     await settle();
     const beat = async (): Promise<void> => {
       clock.now += 15_000;
@@ -334,6 +338,11 @@ describe("OpenCode redundant snapshot suppression", () => {
       snapshots,
       hooks,
       beat,
+      /** An idle tab asks again on the fourth heartbeat, which finds a change no event announced. */
+      minute: async (): Promise<void> => {
+        for (let count = 0; count < 4; count += 1) await beat();
+      },
+      askedAt,
       clock,
       setData: (value: unknown) => {
         data = value;
@@ -356,13 +365,58 @@ describe("OpenCode redundant snapshot suppression", () => {
     expect(tab.snapshots).toHaveLength(2);
   });
 
-  test("delivers a changed snapshot immediately", async () => {
+  test("asks for the status of an acknowledged idle tab once a minute", async () => {
+    const tab = await idleTab();
+    for (let count = 0; count < 9; count += 1) await tab.beat();
+
+    expect(tab.askedAt).toEqual([0, 60_000, 120_000]);
+  });
+
+  test("asks on the next heartbeat after an event", async () => {
+    const tab = await idleTab();
+    await tab.hooks.event({
+      event: {
+        type: "session.status",
+        properties: { sessionID: "session-a", status: { type: "busy" } },
+      },
+    });
+    tab.setData({ "session-a": { type: "busy" } });
+    await tab.beat();
+
+    expect(tab.askedAt).toEqual([0, 15_000]);
+    expect(tab.snapshots.at(-1)?.sessions).toEqual([
+      { sessionId: "session-a", state: "working" },
+    ]);
+  });
+
+  test("asks on every heartbeat while a session works", async () => {
+    const tab = await idleTab();
+    tab.setData({ "session-a": { type: "busy" } });
+    await tab.minute();
+    await tab.beat();
+    await tab.beat();
+
+    expect(tab.askedAt).toEqual([0, 60_000, 75_000, 90_000]);
+  });
+
+  test("asks on every heartbeat until the reporter has acknowledged an idle tab", async () => {
+    let ok = false;
+    const tab = await idleTab({ ok: () => ok });
+    await tab.beat();
+    ok = true;
+    await tab.beat();
+    await tab.beat();
+
+    expect(tab.askedAt).toEqual([0, 15_000, 30_000]);
+  });
+
+  test("delivers a change no event announced with the next question", async () => {
     const tab = await idleTab();
     tab.setData({
       "session-a": { type: "idle" },
       "session-b": { type: "idle" },
     });
-    await tab.beat();
+    await tab.minute();
 
     expect(tab.snapshots.at(-1)?.sessions).toEqual([
       { sessionId: "session-a", state: "idle" },
@@ -377,12 +431,12 @@ describe("OpenCode redundant snapshot suppression", () => {
       "session-b": { type: "idle" },
       "session-a": { type: "idle" },
     });
-    await tab.beat();
+    await tab.minute();
     tab.setData({
       "session-a": { type: "idle" },
       "session-b": { type: "idle" },
     });
-    await tab.beat();
+    await tab.minute();
 
     expect(tab.snapshots).toHaveLength(2);
   });
@@ -391,13 +445,13 @@ describe("OpenCode redundant snapshot suppression", () => {
     const tab = await idleTab();
     tab.setData({ "session-a": { type: "busy" } });
     const sentAt: number[] = [];
-    for (let beat = 0; beat < 6; beat += 1) {
+    for (let beat = 0; beat < 9; beat += 1) {
       const before = tab.snapshots.length;
       await tab.beat();
       if (tab.snapshots.length > before) sentAt.push(tab.clock.now);
     }
 
-    expect(sentAt).toEqual([15_000, 45_000, 75_000]);
+    expect(sentAt).toEqual([60_000, 90_000, 120_000]);
   });
 
   test("retries a working snapshot on the next heartbeat when its reporter fails", async () => {
@@ -405,7 +459,7 @@ describe("OpenCode redundant snapshot suppression", () => {
     const tab = await idleTab({ ok: () => ok });
     tab.setData({ "session-a": { type: "busy" } });
     ok = false;
-    await tab.beat();
+    await tab.minute();
     await tab.beat();
     await tab.beat();
 
@@ -415,7 +469,7 @@ describe("OpenCode redundant snapshot suppression", () => {
   test("resends after a working period returns to the same idle set", async () => {
     const tab = await idleTab();
     tab.setData({ "session-a": { type: "busy" } });
-    await tab.beat();
+    await tab.minute();
     tab.setData({ "session-a": { type: "idle" } });
     await tab.beat();
     await tab.beat();
@@ -457,7 +511,7 @@ describe("OpenCode redundant snapshot suppression", () => {
   test("delivers failed status queries and the recovery that follows", async () => {
     const tab = await idleTab();
     tab.setData([]);
-    await tab.beat();
+    await tab.minute();
     await tab.beat();
     tab.setData({ "session-a": { type: "idle" } });
     await tab.beat();

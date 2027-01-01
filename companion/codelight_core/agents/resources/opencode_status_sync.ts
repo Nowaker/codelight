@@ -38,6 +38,9 @@ const DEFAULT_HEARTBEAT_MS = 15_000;
 const DEFAULT_KEEPALIVE_MS = 300_000;
 // A working or waiting session's lease is 45 s. Renewing it only after this long sends every second 15 s heartbeat.
 const LEASE_RENEWAL_MS = 20_000;
+// An idle tab whose state the reporter has carries no lease, and an event ends this wait. Only a change no event
+// announced is found this late: on every fourth 15 s heartbeat.
+const IDLE_QUERY_MS = 50_000;
 
 type OpenCodeStatusSync = {
   dispose(): void;
@@ -132,7 +135,12 @@ export function createOpenCodeStatusSync(
   let resyncPending = false;
   let revision = 0;
   let attempts = 0;
-  let delivered: { readonly key: string; readonly at: number } | null = null;
+  let delivered: {
+    readonly key: string;
+    readonly at: number;
+    readonly idle: boolean;
+  } | null = null;
+  let askedAt = 0;
   const now = options.now ?? (() => performance.now());
   const keepaliveMs = options.keepaliveMs ??
     intervalFromEnv(KEEPALIVE_ENV, DEFAULT_KEEPALIVE_MS);
@@ -164,7 +172,7 @@ export function createOpenCodeStatusSync(
           ok && key !== null && attempt === attempts &&
           emittedRevision === revision
         ) {
-          delivered = { key, at: emittedAt };
+          delivered = { key, at: emittedAt, idle: leaseFree(snapshot) };
         }
       });
     } catch { // no-excuse-ok: catch - monitoring cannot break the host agent.
@@ -177,6 +185,7 @@ export function createOpenCodeStatusSync(
       return;
     }
     polling = true;
+    askedAt = now();
     const startingRevision = revision;
     try {
       const response = await client.session.status(
@@ -216,7 +225,10 @@ export function createOpenCodeStatusSync(
     }
   };
   const heartbeat = (options.schedule ?? defaultHeartbeatScheduler)(
-    () => void synchronize(),
+    () => {
+      if (delivered?.idle && now() - askedAt < Math.min(keepaliveMs, IDLE_QUERY_MS)) return;
+      void synchronize();
+    },
     options.heartbeatMs ?? intervalFromEnv(HEARTBEAT_ENV, DEFAULT_HEARTBEAT_MS),
   );
   heartbeat.unref();
